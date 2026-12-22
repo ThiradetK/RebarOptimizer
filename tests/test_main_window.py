@@ -1,19 +1,27 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import openpyxl
 import pytest
+from PySide6.QtCore import QThread, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from benchmarks.generate import PRESETS, make_pieces, write_xlsx
+from rebar_optimizer.domain.errors import Issue, IssueCode, OutputWriteError
 from rebar_optimizer.domain.settings import StockMode
 from rebar_optimizer.i18n.th import GUI_TEXT, SHEET_NAMES
 from rebar_optimizer.io.template import write_template
+from rebar_optimizer.ui import main_window
+from rebar_optimizer.ui import worker as worker_module
 from rebar_optimizer.ui.main_window import MainWindow, check_stock_text, format_stock_text
+from rebar_optimizer.ui.worker import PlanWorker, ReadWorker, SaveWorker, start_worker
 from tests.conftest import MakeXlsx
 
 pytestmark = pytest.mark.gui
@@ -551,3 +559,147 @@ def test_cancel_in_parallel_mode_marks_the_sizes(
     states = {row[1] for row in size_status(window)}
     assert GUI_TEXT["size_cancelled"] in states
     assert GUI_TEXT["size_queued"] not in states
+
+
+@pytest.mark.parametrize("stop", ["cancel_computation", "close"])
+def test_stop_right_after_reading_does_not_start_planning(
+    qtbot: QtBot, window: MainWindow, make_xlsx: MakeXlsx, stop: str
+) -> None:
+    window.choose_input(make_xlsx([["DB12", "1", 2.5, 10]]))
+    window.start_computation()
+    assert window.wait_for_worker()  # reading is done, its signals are still queued
+    getattr(window, stop)()
+    QApplication.processEvents()
+    started_planning = window.is_running()
+    qtbot.waitUntil(lambda: not window.is_running())
+    assert not started_planning
+    assert window.status_label.text() == GUI_TEXT["status_cancelled"]
+
+
+def test_form_unlocks_when_the_thread_ends_before_start_worker_returns(
+    qtbot: QtBot, window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def slow_start(
+        worker: PlanWorker | ReadWorker | SaveWorker, on_thread_finished: Callable[[], None]
+    ) -> QThread:
+        thread = start_worker(worker, on_thread_finished)
+        assert thread.wait(5_000)
+        return thread
+
+    monkeypatch.setattr(main_window, "start_worker", slow_start)
+    window.choose_input(write_template(tmp_path / "t.xlsx"))
+    compute(qtbot, window)
+    assert window.save_result(tmp_path / "plan.xlsx")
+    qtbot.waitUntil(lambda: not window.is_saving())
+    assert window.compute_button.isEnabled()
+
+
+@pytest.mark.parametrize("error", ["invalid", "crash"])
+def test_no_error_dialog_after_the_window_is_closed(
+    qtbot: QtBot,
+    window: MainWindow,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: str,
+) -> None:
+    path = tmp_path / "bad.xlsx"
+    path.write_text("not an Excel file")
+    if error == "crash":
+
+        def boom(_path: Path) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("rebar_optimizer.ui.worker.read_pieces", boom)
+    window.choose_input(path)
+    window.start_computation()
+    assert window.wait_for_worker()  # the error is reported but still queued
+    window.close()
+    qtbot.waitUntil(lambda: not window.is_running())
+    assert window.status_label.text() == GUI_TEXT["status_failed"]
+    assert window.issues_dialog is None
+
+
+def close_and_run(window: MainWindow, release: threading.Event) -> tuple[bool, bool, int]:
+    """Close the busy window inside a real ``app.exec()``, then let the worker finish.
+
+    Returns (hidden at once, still busy then, exit code: 0 = the program ended by itself).
+    """
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    state: list[bool] = []
+
+    def close() -> None:
+        started = time.monotonic()
+        window.close()
+        state.append(not window.isVisible() and time.monotonic() - started < 2)
+        state.append(window.is_busy())
+        QTimer.singleShot(200, release.set)
+
+    QTimer.singleShot(0, close)
+    timeout = QTimer()
+    timeout.setSingleShot(True)
+    timeout.timeout.connect(lambda: app.exit(1))
+    timeout.start(10_000)
+    code = app.exec()
+    timeout.stop()
+    return state[0], state[1], code
+
+
+def test_close_while_reading_quits_after_the_thread_ends(
+    window: MainWindow, make_xlsx: MakeXlsx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading cannot stop midway: the window must not wait for it, nor destroy its thread."""
+    release = threading.Event()
+    read = worker_module.read_pieces
+
+    def slow_read(path: Path) -> object:
+        release.wait(15)
+        return read(path)
+
+    monkeypatch.setattr(worker_module, "read_pieces", slow_read)
+    window.choose_input(make_xlsx([["DB12", "1", 2.5, 10]]))
+    window.start_computation()
+    assert close_and_run(window, release) == (True, True, 0)
+    assert not window.is_busy()
+
+
+@pytest.mark.parametrize("error", [None, "failed", "crashed"])
+def test_close_while_saving_finishes_the_file_and_quits(
+    qtbot: QtBot,
+    window: MainWindow,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: str | None,
+) -> None:
+    window.choose_input(write_template(tmp_path / "t.xlsx"))
+    compute(qtbot, window)
+    release = threading.Event()
+    write = worker_module.write_plan
+    out = tmp_path / "plan.xlsx"
+
+    def slow_write(*args: object) -> object:
+        release.wait(15)
+        if error == "failed":
+            raise OutputWriteError([Issue.error(IssueCode.OUTPUT_LOCKED, name="plan.xlsx")])
+        if error == "crashed":
+            raise RuntimeError("boom")
+        return write(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(worker_module, "write_plan", slow_write)
+    shown: list[bool] = []
+
+    def close_error_box() -> None:
+        # By now the save thread has ended: the open box alone keeps the program running.
+        dialog = window.issues_dialog
+        if dialog is not None and dialog.isVisible() and not window.is_busy():
+            shown.append(True)
+            dialog.reject()
+
+    poll = QTimer()
+    poll.timeout.connect(close_error_box)
+    poll.start(100)
+    assert window.save_result(out)
+    assert close_and_run(window, release) == (True, True, 0)
+    poll.stop()
+    assert shown == ([True] if error else [])
+    assert out.exists() == (error is None)
