@@ -10,7 +10,7 @@ from benchmarks.generate import PRESETS, make_pieces, write_xlsx
 from rebar_optimizer.domain.errors import InputValidationError, SettingsError
 from rebar_optimizer.domain.settings import OptimizerSettings
 from rebar_optimizer.io.template import write_template
-from rebar_optimizer.ui.worker import PlanOutcome, PlanWorker, start_worker
+from rebar_optimizer.ui.worker import PlanOutcome, PlanWorker, SaveWorker, start_worker
 from tests.conftest import MakeXlsx
 
 pytestmark = pytest.mark.gui
@@ -31,13 +31,13 @@ def run_worker(
     worker.cancelled.connect(lambda: events.append("cancelled"))
     worker.crashed.connect(lambda _: events.append("crashed"))
     worker.finished.connect(lambda: events.append("finished"))
-    thread = start_worker(worker)
+    thread = start_worker(worker, lambda: None)
     if cancel_after_ms is not None:
         # A bound QObject method would be delivered on the busy worker thread; a lambda
         # runs here on the GUI thread, like the real Cancel button.
         QTimer.singleShot(cancel_after_ms, lambda: worker.cancel())  # noqa: PLW0108 - see above
-    with qtbot.waitSignal(thread.finished, timeout=timeout_ms):
-        pass
+    # Not waitSignal: the thread may already have finished.
+    qtbot.waitUntil(thread.isFinished, timeout=timeout_ms)
     return events
 
 
@@ -119,3 +119,14 @@ def test_cancel_before_start(qtbot: QtBot, tmp_path: Path) -> None:
     )
     worker.cancel()
     assert run_worker(qtbot, worker) == ["cancelled", "finished"]
+
+
+def test_thread_ends_while_the_gui_thread_is_blocked(tmp_path: Path) -> None:
+    """``thread.wait()`` on the GUI thread must end: quit must not need the event loop."""
+    worker = SaveWorker(lambda: tmp_path / "out.xlsx")
+    thread = start_worker(worker, lambda: None)
+    ended = thread.wait(5_000)
+    if not ended:
+        thread.quit()
+        thread.wait()
+    assert ended

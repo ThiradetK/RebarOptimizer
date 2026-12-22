@@ -898,8 +898,7 @@ class MainWindow(QMainWindow):
     def _start_worker(self, worker: PlanWorker | ReadWorker) -> None:
         self._worker = worker
         self._update_actions()
-        self._thread = start_worker(worker)
-        self._thread.finished.connect(self._on_thread_finished)
+        self._thread = start_worker(worker, self._on_thread_finished)
 
     def _on_read(self, source: ReadResult) -> None:
         self._pending_source = source
@@ -974,11 +973,12 @@ class MainWindow(QMainWindow):
     def cancel_computation(self) -> None:
         if self._worker is not None:
             self._worker.cancel()
+            self._pending_settings = None  # a read already queued must not start planning
             self._set_running_status(GUI_TEXT["status_cancelling"])
             self.cancel_button.setEnabled(False)
 
     def wait_for_worker(self, timeout_ms: int = 10_000) -> bool:
-        """Block until the worker thread ends (used on close and in tests)."""
+        """Block until the worker thread ends (used in tests)."""
         thread = self._thread
         return thread is None or thread.wait(timeout_ms)
 
@@ -1110,6 +1110,8 @@ class MainWindow(QMainWindow):
     def _on_input_invalid(self, exc: InputValidationError | SettingsError | PlanningFailed) -> None:
         self._stop_status_ticks()
         self.status_label.setText(GUI_TEXT["status_failed"])
+        if not self.isVisible():
+            return  # reported after the window was closed
         if isinstance(exc, PlanningFailed):
             key = "error_sizes_header"
         elif isinstance(exc, InputValidationError):
@@ -1128,6 +1130,8 @@ class MainWindow(QMainWindow):
         self._stop_status_ticks()
         self.status_label.setText(GUI_TEXT["status_failed"])
         self._log(message)
+        if not self.isVisible():
+            return  # reported after the window was closed
         text = GUI_TEXT["unexpected"].format(log_path=self._log_path or "-")
         self._open_dialog(IssuesDialog(self, GUI_TEXT["unexpected_title"], text, [message]))
 
@@ -1142,9 +1146,12 @@ class MainWindow(QMainWindow):
             self._start_planning(source, settings)  # reading done: on to step 2
             if self._worker is not None:
                 return
+        elif source is not None:
+            self._on_cancelled()  # stopped after the reader had already reported
         self._stop_status_ticks()
         self.cancel_button.setEnabled(True)
         self._update_actions()
+        self._quit_if_closed()
 
     # --- results -----------------------------------------------------------------------
 
@@ -1358,8 +1365,7 @@ class MainWindow(QMainWindow):
         self._set_running_status(status)
         self._status_timer.start()
         self._update_actions()
-        self._save_thread = start_worker(worker)
-        self._save_thread.finished.connect(self._on_save_thread_finished)
+        self._save_thread = start_worker(worker, self._on_save_thread_finished)
         if not wait:
             return True
         loop = QEventLoop()
@@ -1399,6 +1405,7 @@ class MainWindow(QMainWindow):
         self._save_worker = None
         self._save_thread = None
         self._update_actions()
+        self._quit_if_closed()
 
     def _open_saved_file(self) -> None:
         if self._last_saved is not None:
@@ -1422,14 +1429,22 @@ class MainWindow(QMainWindow):
         if self.issues_dialog is not None:
             self.issues_dialog.close()
         self.issues_dialog = dialog
+        dialog.finished.connect(self._quit_if_closed)
         dialog.open()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
-        if self._worker is not None:
-            self._worker.cancel()
-            self.wait_for_worker()
-        if self._save_thread is not None:
-            # A half-written file would be worse than a short wait; saving cannot be cancelled.
-            self._save_thread.wait()
         self.save_user_settings()
-        super().closeEvent(event)
+        if not self.is_busy():
+            super().closeEvent(event)
+            return
+        # Destroying a running QThread aborts the process, and neither reading nor saving
+        # can stop midway: hide now, _quit_if_closed ends the program after the thread.
+        self.cancel_computation()
+        event.ignore()
+        self.hide()
+
+    def _quit_if_closed(self) -> None:
+        """End the program once a window closed while busy has nothing left to do or show."""
+        dialog_open = self.issues_dialog is not None and self.issues_dialog.isVisible()
+        if not (self.isVisible() or self.is_busy() or dialog_open):
+            QCoreApplication.quit()

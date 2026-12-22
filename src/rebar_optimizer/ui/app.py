@@ -75,6 +75,11 @@ def main(argv: Sequence[str] | None = None, started: float | None = None) -> int
     window.show()
     QTimer.singleShot(0, lambda: _report_startup(app, started))
     exit_code = app.exec()
+    # quit() ends the loop even while closeEvent refuses and a thread runs. Deleting the
+    # window then would abort the process and lose the file being saved: run on until idle.
+    while window.is_busy():
+        window.close()
+        app.exec()
     # Destroy the window while QApplication still exists. Left to interpreter
     # shutdown, the order is arbitrary and Windows sometimes reported an access
     # violation / fast-fail on exit (seen in CI's startup check, ~10% of runs).

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
 from rebar_optimizer.domain.errors import (
     Cancelled,
@@ -181,18 +181,26 @@ class SaveWorker(QObject):
             self.finished.emit()
 
 
-def start_worker(worker: PlanWorker | ReadWorker | SaveWorker) -> QThread:
+def start_worker(
+    worker: PlanWorker | ReadWorker | SaveWorker, on_thread_finished: Callable[[], None]
+) -> QThread:
     """Move ``worker`` to a new thread and start it; the thread quits when the
     worker reports ``finished``.
 
     The caller must keep Python references to both the worker and the returned
     thread until the *thread's* ``finished`` signal: destroying a ``QThread``
     that is still winding down aborts the whole process.
+
+    ``on_thread_finished`` is connected to that signal before the thread starts: a
+    short job can end before the caller could connect. Pass a bound method of a
+    ``QObject`` to run it on that object's thread; a lambda runs on the worker thread.
     """
     thread = QThread()
     thread.setObjectName("plan-worker")
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
-    worker.finished.connect(thread.quit)
+    # Direct: a queued quit needs the GUI loop, which a caller of thread.wait() blocks.
+    worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+    thread.finished.connect(on_thread_finished)
     thread.start()
     return thread
