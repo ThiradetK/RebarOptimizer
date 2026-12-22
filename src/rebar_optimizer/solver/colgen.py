@@ -1,4 +1,5 @@
-"""Column generation for sizes with too many patterns to enumerate (5.5).
+"""Column generation: tried first on every size, and the fallback when there are
+too many patterns to enumerate (5.5).
 
 1. Master LP over a growing pattern set (GLOP), starting from the greedy
    patterns plus one single-piece pattern per length.

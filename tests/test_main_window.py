@@ -204,7 +204,11 @@ def test_unexpected_error_shows_log_message(
     assert window.status_label.text() == GUI_TEXT["status_failed"]
 
 
-def test_cancel(qtbot: QtBot, window: MainWindow, tmp_path: Path) -> None:
+def test_cancel(
+    qtbot: QtBot, window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Column generation alone solves this size at once; skip it to reach CP-SAT.
+    monkeypatch.setattr("rebar_optimizer.services.planner.solve_colgen", lambda *_, **__: None)
     path = tmp_path / "hard.xlsx"
     write_xlsx([p for p in make_pieces(PRESETS["medium"], seed=2) if p.size == "RB9"], path)
     window.choose_input(path)

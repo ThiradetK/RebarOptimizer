@@ -49,6 +49,7 @@ from rebar_optimizer.solver.base import (
     Demand,
     Inventory,
     RawBar,
+    SolveResult,
     stock_cost,
     total_stock_mm,
 )
@@ -66,6 +67,8 @@ GREEDY_IMPROVE_SHARE = 0.25
 """Remnant reuse on the greedy plan stops at this point."""
 ENUMERATION_SHARE = 0.10
 """Pattern enumeration gives up (-> column generation) after this long."""
+COLGEN_SHARE = 0.25
+"""Column generation tried first may use this share of the time left after greedy."""
 FINISH_RESERVE_SHARE = 0.05
 """Kept back from the ILP for post-processing its result and finishing."""
 """CP-SAT always gets at least this long, even if greedy used up the budget."""
@@ -338,7 +341,8 @@ def _solve_lengths(
     inventory: Inventory = NO_INVENTORY,
     report: Callable[[Stage], None] = lambda _: None,
 ) -> _Solved:
-    """Greedy first, then the ILP; keep the lower ``stock_cost`` (D8).
+    """Greedy first, then column generation, then CP-SAT on all patterns while the
+    lower bound is not met; keep the lower ``stock_cost`` (D8).
 
     ``time_limit_s`` covers this whole call; CP-SAT gets what is left.
     ``lower_bound_mm`` bounds the purchased length.
@@ -358,70 +362,83 @@ def _solve_lengths(
         inventory=inventory,
         deadline=started + time_limit_s * GREEDY_IMPROVE_SHARE,
     )
-    greedy_cost = stock_cost(greedy_bars)
     bound = simple_lower_bound(demand, stock_set, kerf_mm, inventory)
-    if _meets_bound(greedy_cost, bound):
+    if _meets_bound(stock_cost(greedy_bars), bound):
         logger.info("size %s: greedy meets the lower bound, ILP skipped", size)
         return _Solved(bars=greedy_bars, status=SolveStatus.GREEDY, lower_bound_mm=bound)
 
+    best = _Solved(bars=greedy_bars, status=SolveStatus.GREEDY, lower_bound_mm=bound)
     report(Stage.SEARCH)
+
+    def options(share: float = 1.0) -> IlpOptions:
+        # Leave a little for post-processing the result and finishing the size.
+        left = deadline - time.monotonic() - time_limit_s * FINISH_RESERVE_SHARE
+        return IlpOptions(
+            time_limit_s=max(MIN_ILP_TIME_S, left * share),
+            random_seed=settings.random_seed,
+            num_workers=settings.num_workers,
+        )
+
+    def column_generation(share: float = 1.0) -> SolveResult | None:
+        return solve_colgen(
+            demand,
+            stock_set,
+            kerf_mm,
+            options(share),
+            initial_bars=best.bars,
+            cancel=cancel,
+            inventory=inventory,
+        )
+
+    def better(result: SolveResult | None, best: _Solved) -> _Solved:
+        """Post-process ``result``; keep the lower ``stock_cost`` and the higher bound."""
+        if result is None:
+            return best
+        bound = max(best.lower_bound_mm, result.lower_bound_mm or 0)
+        bars = postprocess(
+            result.bars, demand, stock_set, kerf_mm, cancel, inventory=inventory, deadline=deadline
+        )
+        status = result.status
+        if stock_cost(bars) > stock_cost(best.bars):
+            bars, status = best.bars, best.status
+        if _meets_bound(stock_cost(bars), bound):
+            # Post-processing (removing over-cuts, downsizing) reached the proven bound.
+            status = SolveStatus.OPTIMAL
+        return _Solved(bars=bars, status=status, lower_bound_mm=bound)
+
+    # Column generation first: on large sizes it reaches the bound far sooner than CP-SAT.
+    best = better(column_generation(COLGEN_SHARE), best)
+    if best.status is SolveStatus.OPTIMAL:
+        return best
+
     pattern_set = enumerate_patterns(
         demand,
         stock_set,
         kerf_mm,
         settings.max_patterns,
-        extra_bars=greedy_bars,
+        extra_bars=best.bars,
         cancel=cancel,
         inventory=inventory,
         deadline=min(deadline, time.monotonic() + time_limit_s * ENUMERATION_SHARE),
     )
-    options = IlpOptions(
-        # Leave a little for post-processing the ILP result and finishing the size.
-        time_limit_s=max(
-            MIN_ILP_TIME_S, deadline - time.monotonic() - time_limit_s * FINISH_RESERVE_SHARE
-        ),
-        random_seed=settings.random_seed,
-        num_workers=settings.num_workers,
-    )
     if pattern_set is None:
-        # Too many patterns to enumerate: column generation (5.5).
+        # Too many patterns to enumerate: column generation again with all the time left,
+        # because the first, shorter run may have stopped before converging (5.5).
         issues.append(
             Issue.warning(
                 IssueCode.PATTERN_LIMIT_EXCEEDED, size=size, max_patterns=settings.max_patterns
             )
         )
-        result = solve_colgen(
-            demand,
-            stock_set,
-            kerf_mm,
-            options,
-            initial_bars=greedy_bars,
-            cancel=cancel,
-            inventory=inventory,
-        )
+        result = column_generation()
     else:
         result = solve_patterns(
-            demand, pattern_set, options, hint=greedy_bars, cancel=cancel, inventory=inventory
+            demand, pattern_set, options(), hint=best.bars, cancel=cancel, inventory=inventory
         )
-    if result is None:
+    best = better(result, best)
+    timed_out = result is None or result.status is SolveStatus.FEASIBLE
+    if timed_out and best.status is not SolveStatus.OPTIMAL:
         issues.append(Issue.warning(IssueCode.TIME_LIMIT_HIT, size=size, seconds=time_limit_s))
-        return _Solved(bars=greedy_bars, status=SolveStatus.GREEDY, lower_bound_mm=bound)
-
-    if result.lower_bound_mm is not None:
-        bound = max(bound, result.lower_bound_mm)
-    ilp_bars = postprocess(
-        result.bars, demand, stock_set, kerf_mm, cancel, inventory=inventory, deadline=deadline
-    )
-    ilp_cost = stock_cost(ilp_bars)
-    status = result.status
-    if _meets_bound(ilp_cost, bound):
-        # Post-processing (removing over-cuts, downsizing) reached the proven bound.
-        status = SolveStatus.OPTIMAL
-    if status is SolveStatus.FEASIBLE:
-        issues.append(Issue.warning(IssueCode.TIME_LIMIT_HIT, size=size, seconds=time_limit_s))
-    if ilp_cost <= greedy_cost:
-        return _Solved(bars=ilp_bars, status=status, lower_bound_mm=bound)
-    return _Solved(bars=greedy_bars, status=SolveStatus.GREEDY, lower_bound_mm=bound)
+    return best
 
 
 def _meets_bound(cost: tuple[int, int], bound: int) -> bool:
