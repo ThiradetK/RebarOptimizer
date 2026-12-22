@@ -3,8 +3,9 @@
 python -m benchmarks.parallel wide --time-limit 10 --workers 1 2 4
 
 Per configuration: wall time, average CPU of this process and its workers as
-a share of the whole machine, their peak memory, and whether every size ends
-with the same totals as the one-by-one run. Needs ``psutil`` (dev extra).
+a share of the whole machine, their peak memory, the total waste, and whether
+every size ends with the same totals as the one-by-one run. Needs ``psutil``
+(dev extra).
 """
 
 from __future__ import annotations
@@ -98,6 +99,7 @@ _OWN_CPU_AT_START = [0.0]
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("preset", choices=sorted(PRESETS))
+    parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--time-limit", type=float, default=10.0)
     parser.add_argument("--workers", type=int, nargs="+", default=[1, 2, 4])
     parser.add_argument(
@@ -113,17 +115,18 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    pieces = make_pieces(PRESETS[args.preset])
+    pieces = make_pieces(PRESETS[args.preset], args.seed)
     times = psutil.Process().cpu_times()
     _OWN_CPU_AT_START[0] = times.user + times.system
     baseline: tuple[Totals, float] | None = None
     print(
-        f"{args.preset}: {len({p.size for p in pieces})} sizes, mode {args.mode}, "
+        f"{args.preset} seed {args.seed}: {len({p.size for p in pieces})} sizes, "
+        f"mode {args.mode}, "
         f"{os.cpu_count()} logical CPUs, time limit {args.time_limit:g} s per size"
     )
     print(
         f"{'workers':>7} {'threads':>7} {'wall s':>8} {'speedup':>8} "
-        f"{'CPU %':>6} {'RAM MB':>7}  result"
+        f"{'CPU %':>6} {'RAM MB':>7} {'waste m':>8}  result"
     )
     for workers in args.workers:
         resources = plan_resources(PerformanceMode(args.mode), size_workers=workers)
@@ -142,9 +145,12 @@ def main() -> None:
         else:
             verdict = compare(baseline[0], totals)
         statuses = ",".join(sorted({status for status, _, _ in totals.values()}))
+        waste = sum(summarize_size(size_plan).waste_mm for size_plan in plan.sizes)
+        purchased = sum(new for _, new, _ in totals.values())
         print(
             f"{resources.size_workers:>7} {settings.num_workers:>7} {wall:>8.1f} "
-            f"{baseline[1] / wall:>7.2f}x {cpu:>6.1f} {memory:>7.0f}  {verdict} [{statuses}]"
+            f"{baseline[1] / wall:>7.2f}x {cpu:>6.1f} {memory:>7.0f} "
+            f"{waste / 1000:>8.2f}  {verdict} [{statuses}] bought {purchased} mm"
         )
 
 

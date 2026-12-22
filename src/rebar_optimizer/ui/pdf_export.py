@@ -62,12 +62,16 @@ BAR_MM = 6.0
 TABLE_TITLE_MM = 8.0
 ENTRY_MM = 5.0
 ENTRY_NO_MIN_MM = 14.0
-ENTRY_REST_MM = 37.0
-"""Table column width besides the No: swatch, length, quantity and gaps."""
+ENTRY_LENGTH_MIN_MM = 16.0
+ENTRY_COUNT_MIN_MM = 15.0
+ENTRY_GAPS_MM = 6.0
+"""Table column width besides the No, length and quantity: swatch and gaps."""
+ENTRY_REST_MM = ENTRY_GAPS_MM + ENTRY_LENGTH_MIN_MM + ENTRY_COUNT_MIN_MM
 CHECK_MM = 4.5
-COUNT_RIGHT_MM = 22.0
-"""Right edge of the "×n" column, from the left margin."""
-BAR_LEFT_MM = 25.0
+COUNT_RIGHT_MIN_MM = 22.0
+"""Right edge of the "×n" column, from the left margin (wide counts push it right)."""
+COUNT_GAP_MM = 3.0
+"""From the "×n" column to the bar."""
 STOCK_LABEL_MM = 30.0
 SUMMARY_ITEMS_MAX = 8
 """Unplaced pieces named in the summary; the rest are counted."""
@@ -81,11 +85,11 @@ def body_mm(paper: str) -> float:
     return _PAPER_MM[paper][1] - 2 * MARGIN_MM - HEADER_MM - FOOTER_MM
 
 
-def table_columns(paper: str, no_width_mm: float) -> int:
+def table_columns(paper: str, no_width_mm: float, rest_mm: float = ENTRY_REST_MM) -> int:
     """Columns of the No / length / quantity table when the widest No is
-    ``no_width_mm`` (long Nos get fewer, wider columns: they are never cut off)."""
+    ``no_width_mm`` (long Nos, lengths or quantities get fewer, wider columns: never cut off)."""
     content = _PAPER_MM[paper][0] - 2 * MARGIN_MM
-    return max(1, int(content // (max(no_width_mm, ENTRY_NO_MIN_MM) + ENTRY_REST_MM)))
+    return max(1, int(content // (max(no_width_mm, ENTRY_NO_MIN_MM) + rest_mm)))
 
 
 @dataclass
@@ -223,6 +227,18 @@ def _entry_no(no: str) -> str:
     return f"No.{no}"
 
 
+def _entry_length(length_mm: int) -> str:
+    return f"{format_metres(length_mm)} ม."
+
+
+def _bar_count(count: int) -> str:
+    return GUI_TEXT["preview_count"].format(count=count)
+
+
+def _entry_count(count: int) -> str:
+    return f"× {count:,}"
+
+
 @dataclass(frozen=True)
 class _SizeData:
     plan: SizePlan
@@ -230,6 +246,8 @@ class _SizeData:
     colors: dict[str, QColor]
     entries: list[tuple[str, int, int]]
     no_width_mm: float
+    length_width_mm: float
+    count_width_mm: float
     columns: int
 
 
@@ -241,6 +259,7 @@ class _Renderer:
         self.width_mm, self.height_mm = _PAPER_MM[paper]
         self.content_mm = self.width_mm - 2 * MARGIN_MM
         self.longest = sheet.longest
+        self.count_right_mm = sheet.count_right_mm
         self.header_text = f"{sheet.source_text}   ·   {sheet.printed}"
         self.style = bar_style(LIGHT, hatch_scale=DPI / 96)
         self.text = QColor(LIGHT.text)
@@ -318,25 +337,26 @@ class _Renderer:
         self.p.setBrush(Qt.BrushStyle.NoBrush)
         self.p.drawRect(self.rect(x0, y + (ROW_MM - CHECK_MM) / 2, CHECK_MM, CHECK_MM))
         self.text_at(
-            self.rect(x0 + CHECK_MM, y, COUNT_RIGHT_MM - CHECK_MM, ROW_MM),
-            GUI_TEXT["preview_count"].format(count=row.count),
+            self.rect(x0 + CHECK_MM, y, self.count_right_mm - CHECK_MM, ROW_MM),
+            _bar_count(row.count),
             _font(11, True),
             self.text,
             Qt.AlignmentFlag.AlignRight,
         )
-        bar_space = self.content_mm - BAR_LEFT_MM - STOCK_LABEL_MM
+        bar_left = self.count_right_mm + COUNT_GAP_MM
+        bar_space = self.content_mm - bar_left - STOCK_LABEL_MM
         bar_width = bar_space * row.stock_mm / self.longest
         self.p.setFont(_font(8))
         paint_bar(
             self.p,
             row,
-            self.rect(x0 + BAR_LEFT_MM, top, bar_width, BAR_MM),
+            self.rect(x0 + bar_left, top, bar_width, BAR_MM),
             data.colors,
             style=self.style,
             labels=pdf_piece_labels,
         )
         self.text_at(
-            self.rect(x0 + BAR_LEFT_MM + bar_width + 2, y, STOCK_LABEL_MM, ROW_MM),
+            self.rect(x0 + bar_left + bar_width + 2, y, STOCK_LABEL_MM, ROW_MM),
             stock_label(row),
             _font(9, True),
             self.text,
@@ -345,23 +365,27 @@ class _Renderer:
     def entries(self, data: _SizeData, entries: range, x0: float, y: float) -> None:
         lines = math.ceil(len(entries) / data.columns)
         no_w = max(data.no_width_mm, ENTRY_NO_MIN_MM) + 1
+        length_w, count_w = data.length_width_mm, data.count_width_mm
+        stride = no_w - 1 + ENTRY_GAPS_MM + length_w + count_w
         for offset, index in enumerate(entries):
             no, length, count = data.entries[index]
-            x = x0 + (offset // lines) * (no_w - 1 + ENTRY_REST_MM)
+            x = x0 + (offset // lines) * stride
             line_y = y + (offset % lines) * ENTRY_MM
             self.p.fillRect(self.rect(x, line_y + 1, 3, ENTRY_MM - 2), data.colors[no])
             right = Qt.AlignmentFlag.AlignRight
             self.text_at(
                 self.rect(x + 4, line_y, no_w, ENTRY_MM), _entry_no(no), _font(9, True), self.text
             )
-            metres = f"{format_metres(length)} ม."
             self.text_at(
-                self.rect(x + 4 + no_w, line_y, 16, ENTRY_MM), metres, _font(9), self.text, right
+                self.rect(x + 4 + no_w, line_y, length_w, ENTRY_MM),
+                _entry_length(length),
+                _font(9),
+                self.text,
+                right,
             )
-            count_text = f"× {count}"
             self.text_at(
-                self.rect(x + 20 + no_w, line_y, 11, ENTRY_MM),
-                count_text,
+                self.rect(x + 4 + no_w + length_w, line_y, count_w, ENTRY_MM),
+                _entry_count(count),
                 _font(9),
                 self.text,
                 right,
@@ -413,6 +437,11 @@ class CuttingSheet:
         for size_plan, data in zip(plan.sizes, previews, strict=True):
             entries = piece_entries(data.rows)
             no_width = _text_width_mm({_entry_no(e[0]) for e in entries}, _font(9, True))
+            # +1 mm and +1.5 mm keep a visible gap to the text on the left.
+            lengths = {_entry_length(e[1]) for e in entries}
+            counts = {_entry_count(e[2]) for e in entries}
+            length_width = max(ENTRY_LENGTH_MIN_MM, _text_width_mm(lengths, _font(9)) + 1)
+            count_width = max(ENTRY_COUNT_MIN_MM, _text_width_mm(counts, _font(9)) + 1.5)
             self.sizes.append(
                 _SizeData(
                     plan=size_plan,
@@ -420,12 +449,21 @@ class CuttingSheet:
                     colors=slots_to_colors(data.color_slots, LIGHT),
                     entries=entries,
                     no_width_mm=no_width,
-                    columns=table_columns(paper, no_width),
+                    length_width_mm=length_width,
+                    count_width_mm=count_width,
+                    columns=table_columns(
+                        paper, no_width, ENTRY_GAPS_MM + length_width + count_width
+                    ),
                 )
             )
         blocks = [(len(s.rows), len(s.entries), s.columns) for s in self.sizes]
         self.pages = paginate(blocks, body_mm(paper))
         self.longest = max((row.stock_mm for s in self.sizes for row in s.rows), default=1)
+        # One column width for the whole document keeps every bar at the same scale.
+        counts = {_bar_count(row.count) for s in self.sizes for row in s.rows}
+        self.count_right_mm = max(
+            COUNT_RIGHT_MIN_MM, CHECK_MM + 1 + _text_width_mm(counts, _font(11, True))
+        )
 
     def page_size_px(self) -> tuple[int, int]:
         width, height = _PAPER_MM[self.paper]

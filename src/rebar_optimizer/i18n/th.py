@@ -131,13 +131,13 @@ MESSAGES: dict[IssueCode, str] = {
 
 
 def format_metres(length_mm: int) -> str:
-    """``3500`` -> ``"3.500"``."""
-    return f"{length_mm / 1000:.3f}"
+    """``9648000`` -> ``"9,648.000"``."""
+    return f"{length_mm / 1000:,.3f}"
 
 
 def format_metres_short(length_mm: int) -> str:
     """``10000`` -> ``"10"``, ``7300`` -> ``"7.3"``, ``3505`` -> ``"3.505"``."""
-    return f"{length_mm / 1000:.3f}".rstrip("0").rstrip(".")
+    return f"{length_mm / 1000:,.3f}".rstrip("0").rstrip(".")
 
 
 def _format_value(value: object) -> str:
@@ -157,6 +157,8 @@ def _template_params(params: Mapping[str, object]) -> dict[str, str]:
             result[key] = COLUMN_LABELS.get(value, value)
         elif key == "columns" and isinstance(value, list | tuple):
             result[key] = ", ".join(COLUMN_LABELS.get(str(v), str(v)) for v in value)
+        elif key in ("count", "quantity") and isinstance(value, int):
+            result[key] = f"{value:,}"
         else:
             result[key] = _format_value(value)
         if key.endswith("_mm"):
@@ -297,7 +299,7 @@ REPRODUCIBILITY_NOTE = (
 
 SUBTOTAL_TEXT = "รวม {size}"
 
-BAR_COUNT_LINE = "Size {size} จำนวน {count} เส้น เหล็ก {stock_m} เมตร"
+BAR_COUNT_LINE = "Size {size} จำนวน {count:,} เส้น เหล็ก {stock_m} เมตร"
 """One line of the per-size, per-length bar summary (CLI and GUI)."""
 BAR_COUNT_TITLE = BAR_COUNT_TITLE_SHEET
 
@@ -305,7 +307,7 @@ STOCK_SOURCE_LABELS: dict[str, str] = {
     "new": "ซื้อใหม่",
     "inventory": "คงคลัง",
 }
-INVENTORY_SHEET_TEXT = "ชีต {sheet}: {count} รายการ"
+INVENTORY_SHEET_TEXT = "ชีต {sheet}: {count:,} รายการ"
 INVENTORY_TAG = " (คงคลัง)"
 
 # --- CLI text ---------------------------------------------------------------------
@@ -331,17 +333,17 @@ CLI_TEXT: dict[str, str] = {
     "single_stock": "  ความยาวเหล็กเส้นที่เลือก: {stock_m} ม.",
     "stock_count": "  สั่งซื้อ: {items}",
     "inventory_count": "  ใช้จากคงคลัง: {items}",
-    "stock_item": "{stock_m} ม. × {count} เส้น",
+    "stock_item": "{stock_m} ม. × {count:,} เส้น",
     "totals": (
         "  เหล็กรวม {stock_m} ม. | ชิ้นงานรวม {pieces_m} ม. | เศษใช้ต่อได้ {reusable_m} ม. | "
         "Waste {waste_m} ม. | kerf {kerf_m} ม. | ใช้ประโยชน์ {utilization:.1f}%"
     ),
     "bound": "  lower bound {bound_m} ม. | gap {gap:.1f}%",
-    "pattern": "  แบบที่ {index}: {stock_m} ม. × {count} เส้น → {cuts} | เศษ {remnant_m} ม.{tag}",
+    "pattern": "  แบบที่ {index}: {stock_m} ม. × {count:,} เส้น → {cuts} | เศษ {remnant_m} ม.{tag}",
     "reusable_tag": " (ใช้ต่อได้ ตัด {longest_m} ม. ได้)",
     "unplaced_header": "ชิ้นงานที่วางไม่ได้:",
-    "unplaced_item": "  Size {size} No {no} ยาว {length_m} ม. × {quantity} ชิ้น — {reason}",
-    "grand_total": "รวมทุก Size: เหล็ก {bars} เส้น ยาวรวม {stock_m} ม.",
+    "unplaced_item": "  Size {size} No {no} ยาว {length_m} ม. × {quantity:,} ชิ้น — {reason}",
+    "grand_total": "รวมทุก Size: เหล็ก {bars:,} เส้น ยาวรวม {stock_m} ม.",
     "grand_total_split": "  ซื้อใหม่ {new_m} ม. | ใช้จากคงคลัง {inventory_m} ม.",
     "help_output": "ไฟล์ Excel ผลลัพธ์ (.xlsx)",
     "output_written": "บันทึกไฟล์แล้ว: {path}",
@@ -367,7 +369,7 @@ def format_cuts(cuts: Iterable[tuple[str, int, int]]) -> str:
     parts = []
     for no, length_mm, count in cuts:
         text = f"No.{no}={format_metres(length_mm)}"
-        parts.append(text if count == 1 else f"{text} x {count}")
+        parts.append(text if count == 1 else f"{text} x {count:,}")
     return ", ".join(parts)
 
 
@@ -407,8 +409,8 @@ GUI_TEXT: dict[str, str] = {
     "size_seconds": "{seconds} วิ",
     "status_parallel": "เสร็จ {done}/{total} · กำลังคำนวณ {running} · รอคิว {queued}",
     "log_size_failed": "Size {size} ผิดพลาด: {reason}",
-    "theme_to_dark": "🌙 โหมดมืด",
-    "theme_to_light": "☀ โหมดสว่าง",
+    "theme_to_dark": "โหมดมืด",
+    "theme_to_light": "โหมดสว่าง",
     "theme_tooltip": "สลับธีมสว่าง/มืด (จำไว้ใช้ครั้งต่อไป)",
     "compute": "คำนวณ",
     "clear": "ล้างค่า",
@@ -428,17 +430,19 @@ GUI_TEXT: dict[str, str] = {
     "status_saving": "กำลังบันทึกไฟล์ Excel…",
     "status_stopped_oversize": "หยุดก่อนคำนวณ — แก้ความยาว stock แล้วกดคำนวณอีกครั้ง",
     "oversize_title": "มีชิ้นงานยาวกว่าเหล็กเส้น",
-    "oversize_text": ("พบชิ้นงาน {rows} รายการ ({pieces} ชิ้น) ที่ยาวกว่าเหล็กเส้นที่ยาวที่สุด {longest_m} ม."),
+    "oversize_text": (
+        "พบชิ้นงาน {rows:,} รายการ ({pieces:,} ชิ้น) ที่ยาวกว่าเหล็กเส้นที่ยาวที่สุด {longest_m} ม."
+    ),
     "oversize_info": (
         'ถ้าคำนวณต่อ ชิ้นเหล่านี้จะไม่ถูกตัด และไปอยู่ในชีต "วางไม่ได้"\n'
         "ถ้าหยุด ให้เพิ่มความยาว stock (ต้องยาวอย่างน้อย {needed_m} ม.) แล้วกดคำนวณใหม่\n\n"
         "{items}"
     ),
-    "oversize_item": "Size {size} No {no} ยาว {length_m} ม. × {quantity}",
-    "oversize_more": "… และอีก {count} รายการ",
+    "oversize_item": "Size {size} No {no} ยาว {length_m} ม. × {quantity:,}",
+    "oversize_more": "… และอีก {count:,} รายการ",
     "oversize_continue": "คำนวณต่อ",
     "oversize_stop": "หยุด แล้วแก้ความยาว stock",
-    "log_oversize": "พบชิ้นงานยาวกว่า stock {rows} รายการ ({pieces} ชิ้น)",
+    "log_oversize": "พบชิ้นงานยาวกว่า stock {rows:,} รายการ ({pieces:,} ชิ้น)",
     "log_oversize_stop": "หยุดก่อนคำนวณตามที่เลือก",
     "log_oversize_continue": "คำนวณต่อ ชิ้นที่ยาวเกินจะอยู่ในรายการวางไม่ได้",
     "status_saved": "บันทึกไฟล์แล้ว",
@@ -451,6 +455,7 @@ GUI_TEXT: dict[str, str] = {
     "log_size_finished": "เสร็จ Size {size}",
     # results
     "results_empty": "ยังไม่มีผลลัพธ์ — กรอกข้อมูลทางซ้ายแล้วกด คำนวณ",
+    "results_computing": "กำลังคำนวณ… ดูความคืบหน้าทางซ้าย",
     "result_source": (
         "ผลลัพธ์ของ {name} · stock {stocks} ม. · {mode} · ใบตัด {kerf} มม. · คำนวณเมื่อ {time} น."
     ),
@@ -465,9 +470,10 @@ GUI_TEXT: dict[str, str] = {
     "from_inventory": "คงคลัง {value} ม.",
     "percent": "{value:.1f}%",
     "weight_unknown": "—",
-    "unplaced_banner": "มีชิ้นงาน {count} ชิ้นที่วางไม่ได้ (ยาวกว่าเหล็กเส้นที่ยาวที่สุด):",
-    "unplaced_item": "Size {size} No {no} ยาว {length_m} ม. × {quantity}",
+    "unplaced_banner": "มีชิ้นงาน {count:,} ชิ้นที่วางไม่ได้ (ยาวกว่าเหล็กเส้นที่ยาวที่สุด):",
+    "unplaced_item": "Size {size} No {no} ยาว {length_m} ม. × {quantity:,}",
     "warnings_title": "คำเตือน",
+    "warnings_none": "คำเตือน: ไม่มี",
     "save": "บันทึก Excel…",
     "save_pdf": "บันทึก PDF ใบตัด…",
     "paper_tooltip": "ขนาดกระดาษของ PDF (แนวนอน)",
@@ -484,7 +490,7 @@ GUI_TEXT: dict[str, str] = {
     "pdf_bar_item": "{length_m} ม. × {count} เส้น",
     "pdf_totals": "รวม {bars} เส้น · {pieces} ชิ้น",
     "pdf_unplaced": "ตัดไม่ได้ (ยาวกว่าเหล็กเส้น): {items}",
-    "pdf_unplaced_item": "No.{no} {length_m} ม. × {quantity}",
+    "pdf_unplaced_item": "No.{no} {length_m} ม. × {quantity:,}",
     "pdf_table_title": "รายการชิ้นงาน Size {size} (No. · ความยาว · จำนวนชิ้นรวม)",
     "pdf_legend_check": "ติ๊กเมื่อตัดเสร็จ",
     "pdf_legend_count": "×n = จำนวนเส้นที่ตัดแบบเดียวกัน",
@@ -518,13 +524,15 @@ GUI_TEXT: dict[str, str] = {
     "close": "ปิด",
     # cutting plan preview
     "preview_title": "ภาพแผนการตัด",
-    "preview_count": "×{count}",
+    "preview_count": "×{count:,}",
     "preview_stock": "{stock_m} ม.",
     "preview_stock_inventory": "{stock_m} ม. คงคลัง",
-    "preview_piece": ("No.{no} ยาว {length_m} ม.\n{per_bar} ชิ้นต่อเส้น × {count} เส้น = {total} ชิ้น"),
+    "preview_piece": (
+        "No.{no} ยาว {length_m} ม.\n{per_bar:,} ชิ้นต่อเส้น × {count:,} เส้น = {total:,} ชิ้น"
+    ),
     "preview_kerf": "รอยตัด {length_mm} มม.",
-    "preview_reusable": "เศษใช้ต่อได้ {length_m} ม. (ตัดชิ้นยาว {longest_m} ม. ได้) × {count} เส้น",
-    "preview_waste": "Waste {length_m} ม. × {count} เส้น",
+    "preview_reusable": "เศษใช้ต่อได้ {length_m} ม. (ตัดชิ้นยาว {longest_m} ม. ได้) × {count:,} เส้น",
+    "preview_waste": "Waste {length_m} ม. × {count:,} เส้น",
     "preview_empty": "ไม่มีเส้นที่ต้องตัดใน Size นี้",
     "file_dropped": "เลือกไฟล์แล้ว: {name}",
     "drop_not_xlsx": "ลากได้เฉพาะไฟล์ Excel (.xlsx)",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 from collections import Counter
+from typing import Any
 
 import pytest
 from hypothesis import given, settings
@@ -134,8 +135,18 @@ def test_colgen_cancel() -> None:
 # --- planner integration ---------------------------------------------------------------
 
 
-def test_planner_falls_back_to_colgen_over_the_pattern_limit() -> None:
-    pieces = [p for p in make_pieces(PRESETS["medium"], seed=0) if p.size == "DB25"]
+def test_planner_falls_back_to_colgen_over_the_pattern_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs: list[float] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        runs.append(args[3].time_limit_s)
+        return solve_colgen(*args, **kwargs)
+
+    monkeypatch.setattr(planner, "solve_colgen", spy)
+    # Column generation does not reach the bound on this size, so patterns are tried.
+    pieces = [p for p in make_pieces(PRESETS["medium"], seed=0) if p.size == "DB12"]
     settings_ = OptimizerSettings(
         stock_lengths_mm=(10000, 12000), max_patterns=100, time_limit_s=10
     )
@@ -143,6 +154,7 @@ def test_planner_falls_back_to_colgen_over_the_pattern_limit() -> None:
     size_plan = result.sizes[0]
     assert size_plan.status in (SolveStatus.HEURISTIC, SolveStatus.OPTIMAL)
     assert [i.code for i in result.issues] == [IssueCode.PATTERN_LIMIT_EXCEEDED]
+    assert len(runs) == 2 and runs[1] > runs[0]  # the second run gets all the time left
     exact = planner.plan(pieces, OptimizerSettings(stock_lengths_mm=(10000, 12000))).sizes[0]
     assert size_plan.lower_bound_mm is not None
     assert size_plan.lower_bound_mm <= exact.total_stock_mm

@@ -100,7 +100,11 @@ def test_exception_becomes_crashed_not_a_crash(
     assert messages == ["RuntimeError: boom"]
 
 
-def test_cancel_while_solving(qtbot: QtBot, tmp_path: Path) -> None:
+def test_cancel_while_solving(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Column generation alone solves this size at once; skip it to reach CP-SAT.
+    monkeypatch.setattr("rebar_optimizer.services.planner.solve_colgen", lambda *_, **__: None)
     path = tmp_path / "hard.xlsx"
     write_xlsx([p for p in make_pieces(PRESETS["medium"], seed=2) if p.size == "RB9"], path)
     worker = PlanWorker(path, OptimizerSettings(stock_lengths_mm=(10000, 12000), time_limit_s=60))

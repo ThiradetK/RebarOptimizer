@@ -74,10 +74,11 @@ def test_sheet_names_and_headers(template_output: tuple[CuttingPlan, openpyxl.Wo
 def test_number_formats(template_output: tuple[CuttingPlan, openpyxl.Workbook]) -> None:
     _, workbook = template_output
     plan_sheet = workbook[th.SHEET_NAMES["plan"]]
-    assert plan_sheet["D2"].number_format == "0.000"
+    assert plan_sheet["C2"].number_format == "#,##0"
+    assert plan_sheet["D2"].number_format == "#,##0.000"
     assert plan_sheet.page_setup.orientation == "landscape"
     summary = workbook[th.SHEET_NAMES["summary"]]
-    assert summary["L2"].number_format == "0.0"
+    assert summary["L2"].number_format == "#,##0.0"
     assert summary["K2"].number_format == "0.0%"
 
 

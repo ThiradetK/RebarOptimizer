@@ -168,6 +168,7 @@ def test_same_seed_same_totals_when_optimal() -> None:
 def test_greedy_only_plans_are_fully_deterministic(monkeypatch: pytest.MonkeyPatch) -> None:
     # Make the ILP find nothing so that every size keeps its greedy result.
     monkeypatch.setattr(planner, "solve_patterns", lambda *_, **__: None)
+    monkeypatch.setattr(planner, "solve_colgen", lambda *_, **__: None)
     pieces = make_pieces(PRESETS["medium"], seed=0)
     settings_ = OptimizerSettings(stock_lengths_mm=(10000, 12000))
     runs = [planner.plan(pieces, settings_) for _ in range(3)]
@@ -175,7 +176,11 @@ def test_greedy_only_plans_are_fully_deterministic(monkeypatch: pytest.MonkeyPat
     assert runs[0].sizes == runs[1].sizes == runs[2].sizes
 
 
-def test_cancel_during_cp_sat_is_prompt(hard_size: list[Piece]) -> None:
+def test_cancel_during_cp_sat_is_prompt(
+    hard_size: list[Piece], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Column generation alone solves this size at once; skip it to reach CP-SAT.
+    monkeypatch.setattr(planner, "solve_colgen", lambda *_, **__: None)
     token = CancelToken()
     settings_ = OptimizerSettings(stock_lengths_mm=(10000, 12000), time_limit_s=60)
     outcome: list[BaseException] = []

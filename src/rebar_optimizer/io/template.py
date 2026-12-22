@@ -55,7 +55,7 @@ def write_template(path: str | Path) -> Path:
         cell.font = Font(bold=True)
     for row_cells in sheet.iter_rows(min_row=2, min_col=3, max_col=3):
         for cell in row_cells:
-            cell.number_format = "0.000"
+            cell.number_format = "#,##0.000"
     for column, width in zip("ABCD", (10, 10, 12, 12), strict=True):
         sheet.column_dimensions[column].width = width
     sheet.freeze_panes = "A2"

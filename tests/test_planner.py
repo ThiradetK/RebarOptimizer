@@ -6,8 +6,9 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from benchmarks.generate import PRESETS, make_pieces
 from rebar_optimizer.domain.errors import Cancelled, Issue, IssueCode, SettingsError
-from rebar_optimizer.domain.models import Piece
+from rebar_optimizer.domain.models import Piece, SolveStatus
 from rebar_optimizer.domain.settings import OptimizerSettings, StockMode
 from rebar_optimizer.i18n import th
 from rebar_optimizer.services import planner
@@ -233,3 +234,36 @@ def test_oversized_pieces_uses_the_longest_stock() -> None:
     pieces = [piece("A", "1", 12000, 1), piece("A", "2", 12001, 2), piece("B", "3", 9000, 1)]
     assert [p.no for p in planner.oversized_pieces(pieces, (10000, 12000))] == ["2"]
     assert [p.no for p in planner.oversized_pieces(pieces, (8000,))] == ["1", "2", "3"]
+
+
+# --- column generation first, CP-SAT only when the bound is not met ---------------
+
+
+def medium_size(size: str) -> list[Piece]:
+    return [p for p in make_pieces(PRESETS["medium"], seed=0) if p.size == size]
+
+
+def test_colgen_reaching_the_bound_skips_the_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(*_: object, **__: object) -> None:
+        raise AssertionError("patterns must not be enumerated")
+
+    monkeypatch.setattr(planner, "enumerate_patterns", unexpected)
+    result = planner.plan(medium_size("DB25"), OptimizerSettings(stock_lengths_mm=(10000, 12000)))
+    assert result.sizes[0].status is SolveStatus.OPTIMAL
+    assert result.issues == ()
+
+
+def test_cp_sat_finishes_what_colgen_leaves_above_the_bound() -> None:
+    result = planner.plan(medium_size("DB12"), OptimizerSettings(stock_lengths_mm=(10000, 12000)))
+    size_plan = result.sizes[0]
+    assert size_plan.status is SolveStatus.OPTIMAL
+    assert size_plan.total_stock_mm == 466_000
+
+
+def test_colgen_plan_is_kept_when_cp_sat_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(planner, "solve_patterns", lambda *_, **__: None)
+    result = planner.plan(medium_size("DB12"), OptimizerSettings(stock_lengths_mm=(10000, 12000)))
+    size_plan = result.sizes[0]
+    assert size_plan.status in (SolveStatus.HEURISTIC, SolveStatus.GREEDY)
+    assert [i.code for i in result.issues] == [IssueCode.TIME_LIMIT_HIT]
+    assert size_plan.total_stock_mm <= 468_000  # what greedy alone buys
