@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from rebar_optimizer.ui import animations
 
@@ -14,7 +14,9 @@ class CollapsibleSection(QWidget):
     def __init__(self, title: str, body: QWidget, expanded: bool = False) -> None:
         super().__init__()
         self.header = QToolButton()
+        self.header.setObjectName("sectionHeader")
         self.header.setText(title)
+        self.header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.header.setCheckable(True)
         self.header.setAutoRaise(True)
         self.header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)

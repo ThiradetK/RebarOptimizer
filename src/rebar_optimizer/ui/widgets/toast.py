@@ -9,6 +9,8 @@ from rebar_optimizer.ui import animations
 
 DEFAULT_DURATION_MS = 3000
 MARGIN = 16
+BOTTOM_MARGIN = 56
+"""Clear of the save buttons and the saved-file name in the last row."""
 
 
 class Toast(QWidget):
@@ -45,7 +47,7 @@ class Toast(QWidget):
             return
         self.move(
             parent.width() - self.width() - MARGIN,
-            parent.height() - self.height() - MARGIN,
+            parent.height() - self.height() - BOTTOM_MARGIN,
         )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override

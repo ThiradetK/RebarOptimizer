@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 
 from PySide6.QtCore import (
     QByteArray,
@@ -23,6 +24,7 @@ from PySide6.QtCore import (
     QThread,
     QTimer,
     QUrl,
+    Slot,
 )
 from PySide6.QtGui import (
     QCloseEvent,
@@ -87,7 +89,7 @@ from rebar_optimizer.domain.settings import (
     plan_resources,
 )
 from rebar_optimizer.i18n import th
-from rebar_optimizer.i18n.th import GUI_TEXT, format_metres
+from rebar_optimizer.i18n.th import GUI_TEXT, format_metres, format_metres_short
 from rebar_optimizer.io.reader import SUPPORTED_SUFFIXES, ReadResult
 from rebar_optimizer.io.template import write_template
 from rebar_optimizer.io.writer import WriteSource
@@ -132,6 +134,11 @@ def check_stock_text(text: str) -> tuple[tuple[int, ...] | None, list[str]]:
 MAX_VISIBLE_SIZE_ROWS = 8
 MAX_VISIBLE_COUNT_ROWS = 8
 MAX_VISIBLE_WARNING_ROWS = 4
+MAX_VISIBLE_UNPLACED_LINES = 4
+PREVIEW_MIN_HEIGHT = 150
+TABLE_ROW_HEIGHT = 26
+TABLE_SIDE_PADDING = 16
+"""Left and right padding plus frame of a table (see the stylesheet)."""
 
 
 SIZE_STATUS_ROWS = 6
@@ -158,6 +165,36 @@ def fit_table_height(table: QTableWidget, max_rows: int) -> None:
     table.setFixedHeight(height + 2)
 
 
+def polish_table(table: QTableWidget, right_from: int) -> None:
+    """Quiet table: no grid, compact rows, headers aligned like the cells below them."""
+    table.setShowGrid(False)
+    table.setAlternatingRowColors(True)
+    table.setTabKeyNavigation(False)  # read-only: Tab must leave, not walk the cells
+    table.verticalHeader().setDefaultSectionSize(TABLE_ROW_HEIGHT)
+    for column in range(table.columnCount()):
+        side = Qt.AlignmentFlag.AlignRight if column >= right_from else Qt.AlignmentFlag.AlignLeft
+        item = table.horizontalHeaderItem(column)
+        assert item is not None  # the headers are set before this is called
+        item.setTextAlignment(side | Qt.AlignmentFlag.AlignVCenter)
+
+
+def fit_table_width(table: QTableWidget, max_rows: int) -> None:
+    """Never narrower than its columns, so headers and numbers are not cut off."""
+    header = table.horizontalHeader()
+    columns = range(table.columnCount())
+    width = sum(max(header.sectionSizeHint(c), table.sizeHintForColumn(c)) for c in columns)
+    if table.rowCount() > max_rows:
+        width += table.verticalScrollBar().sizeHint().width()
+    table.setMinimumWidth(width + TABLE_SIDE_PADDING)
+
+
+def field_label(text_key: str, field: QWidget) -> QLabel:
+    """A label tied to its field, so screen readers announce it."""
+    label = QLabel(GUI_TEXT[text_key])
+    label.setBuddy(field)
+    return label
+
+
 def fit_list_height(widget: QListWidget, max_rows: int) -> None:
     """Size a list to its items (word-wrapped ones included) up to ``max_rows`` lines."""
     widget.doItemsLayout()
@@ -172,7 +209,7 @@ def result_source_text(outcome: PlanOutcome, computed_at: datetime) -> str:
     settings = outcome.plan.settings
     return GUI_TEXT["result_source"].format(
         name=outcome.source.path.name,
-        stocks=format_stock_text(sorted(settings.stock_lengths_mm)),
+        stocks=", ".join(map(format_metres_short, sorted(settings.stock_lengths_mm))),
         mode=th.STOCK_MODE_LABELS[settings.stock_mode],
         kerf=settings.kerf_mm,
         time=computed_at.strftime("%H:%M"),
@@ -180,7 +217,11 @@ def result_source_text(outcome: PlanOutcome, computed_at: datetime) -> str:
 
 
 def format_stock_text(lengths_mm: Sequence[int]) -> str:
-    """``(10000, 12500)`` -> ``"10, 12.5"`` (duplicates already removed by the parser)."""
+    """``(10000, 12500)`` -> ``"10, 12.5"`` (duplicates already removed by the parser).
+
+    The result goes back into the stock field, where a comma separates lengths:
+    never add thousands separators here.
+    """
     return ", ".join(f"{length / 1000:g}" for length in lengths_mm)
 
 
@@ -253,6 +294,7 @@ class MainWindow(QMainWindow):
         self.toast = Toast(self)
         self.setAcceptDrops(True)
         self._install_shortcuts()
+        cast(QApplication, QApplication.instance()).focusChanged.connect(self._reveal_focus)
 
         self._apply_user_settings()
         self._on_stock_changed(self.stock_edit.text())
@@ -271,6 +313,19 @@ class MainWindow(QMainWindow):
             shortcut = QShortcut(QKeySequence(sequence), self)
             shortcut.activated.connect(slot)
             self.shortcuts[sequence] = shortcut
+
+    @Slot(QWidget, QWidget)
+    def _reveal_focus(self, old: QWidget | None, now: QWidget | None) -> None:
+        """Scroll the form to the focused field: Qt does not when Tab wraps into it."""
+        # Not on a mouse press: scrolling would move the widget from under the pointer.
+        if now is None or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        # Nor when focus comes back from elsewhere (alt-tab, a closed dialog): it did not move here.
+        if old is None or not self.isAncestorOf(old):
+            return
+        panel = self.form_scroll.widget()
+        if panel is not None and panel.isAncestorOf(now):
+            self.form_scroll.ensureWidgetVisible(now)
 
     def _shortcut_open(self) -> None:
         if not self.is_busy():
@@ -312,21 +367,14 @@ class MainWindow(QMainWindow):
     def _build_form(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(12, 12, 6, 12)
-
-        theme_row = QHBoxLayout()
-        theme_row.addStretch()
-        self.theme_button = QPushButton()
-        self.theme_button.setToolTip(GUI_TEXT["theme_tooltip"])
-        self.theme_button.clicked.connect(self.toggle_theme)
-        self._update_theme_button()
-        theme_row.addWidget(self.theme_button)
-        layout.addLayout(theme_row)
+        layout.setContentsMargins(12, 8, 6, 8)
+        layout.setSpacing(8)
 
         input_group = QGroupBox(GUI_TEXT["input_group"])
         input_layout = QVBoxLayout(input_group)
         self.input_edit = QLineEdit()
         self.input_edit.setPlaceholderText(GUI_TEXT["input_placeholder"])
+        self.input_edit.setAccessibleName(GUI_TEXT["input_group"])
         self.input_edit.textChanged.connect(self._update_actions)
         input_layout.addWidget(self.input_edit)
         row = QHBoxLayout()
@@ -342,8 +390,8 @@ class MainWindow(QMainWindow):
 
         stock_group = QGroupBox(GUI_TEXT["stock_group"])
         stock_layout = QVBoxLayout(stock_group)
-        stock_layout.addWidget(QLabel(GUI_TEXT["stock_label"]))
         self.stock_edit = QLineEdit()
+        stock_layout.addWidget(field_label("stock_label", self.stock_edit))
         self.stock_edit.setPlaceholderText(GUI_TEXT["stock_placeholder"])
         self.stock_edit.textChanged.connect(self._on_stock_changed)
         self.stock_edit.editingFinished.connect(self._normalize_stock_text)
@@ -363,6 +411,7 @@ class MainWindow(QMainWindow):
         self.kerf_check = QCheckBox(GUI_TEXT["kerf_check"])
         self.kerf_spin = QSpinBox()
         self.kerf_spin.setRange(KERF_MIN_MM, KERF_MAX_MM)
+        self.kerf_spin.setAccessibleName(GUI_TEXT["kerf_check"])
         self.kerf_spin.setSuffix(GUI_TEXT["kerf_suffix"])
         self.kerf_check.toggled.connect(self.kerf_spin.setEnabled)
         kerf_row.addWidget(self.kerf_check)
@@ -372,15 +421,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(stock_group)
 
         self.advanced_box = QGroupBox()
+        self.advanced_box.setObjectName("untitled")
         advanced_layout = QGridLayout(self.advanced_box)
-        advanced_layout.addWidget(QLabel(GUI_TEXT["time_limit_label"]), 0, 0)
         self.time_limit_spin = QDoubleSpinBox()
+        advanced_layout.addWidget(field_label("time_limit_label", self.time_limit_spin), 0, 0)
         self.time_limit_spin.setRange(*TIME_LIMIT_RANGE_S)
         self.time_limit_spin.setDecimals(0)
         self.time_limit_spin.setSuffix(GUI_TEXT["time_limit_suffix"])
         advanced_layout.addWidget(self.time_limit_spin, 0, 1)
-        advanced_layout.addWidget(QLabel(GUI_TEXT["mode_label"]), 1, 0)
         self.mode_combo = QComboBox()
+        advanced_layout.addWidget(field_label("mode_label", self.mode_combo), 1, 0)
         for mode in PerformanceMode:
             self.mode_combo.addItem(th.MODE_LABELS[mode], mode.value)
         # The labels are long: let the box shrink instead of widening the whole panel.
@@ -390,8 +440,8 @@ class MainWindow(QMainWindow):
         self.mode_combo.setMinimumContentsLength(10)
         self.mode_combo.currentIndexChanged.connect(self._update_resources_hint)
         advanced_layout.addWidget(self.mode_combo, 1, 1)
-        advanced_layout.addWidget(QLabel(GUI_TEXT["workers_label"]), 2, 0)
         self.workers_spin = QSpinBox()
+        advanced_layout.addWidget(field_label("workers_label", self.workers_spin), 2, 0)
         self.workers_spin.setRange(0, os.cpu_count() or 1)
         self.workers_spin.setSpecialValueText(GUI_TEXT["workers_auto"])  # shown for 0
         self.workers_spin.valueChanged.connect(self._update_resources_hint)
@@ -406,6 +456,10 @@ class MainWindow(QMainWindow):
         self.advanced_section = CollapsibleSection(GUI_TEXT["advanced"], self.advanced_box)
         layout.addWidget(self.advanced_section)
 
+        # Fixed below the scrolling form, so the actions and progress never scroll away.
+        footer = QVBoxLayout()
+        footer.setContentsMargins(12, 0, 6, 12)
+        footer.setSpacing(8)
         buttons = QHBoxLayout()
         self.compute_button = QPushButton(GUI_TEXT["compute"])
         self.compute_button.setObjectName("primary")
@@ -418,15 +472,17 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.compute_button, 1)
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.clear_button)
-        layout.addLayout(buttons)
+        footer.addLayout(buttons)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, PROGRESS_MAX)
         self.progress_bar.setTextVisible(False)
-        layout.addWidget(self.progress_bar)
+        self.progress_bar.setAccessibleName(GUI_TEXT["log_toggle"])
+        footer.addWidget(self.progress_bar)
         self.status_label = QLabel(GUI_TEXT["status_ready"])
         self.status_label.setObjectName("muted")
-        layout.addWidget(self.status_label)
+        self.status_label.setWordWrap(True)
+        footer.addWidget(self.status_label)
         self._size_status: list[_SizeStatus] = []
         self.size_status_table = QTableWidget(0, len(th.GUI_SIZE_STATUS_HEADERS))
         self.size_status_table.setHorizontalHeaderLabels(list(th.GUI_SIZE_STATUS_HEADERS))
@@ -436,6 +492,7 @@ class MainWindow(QMainWindow):
         header = self.size_status_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        polish_table(self.size_status_table, right_from=2)
         self.size_status_table.setVisible(False)
         layout.addWidget(self.size_status_table)
         self.log_view = QPlainTextEdit()
@@ -446,17 +503,39 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.log_section)
         layout.addStretch()
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(panel)
-        scroll.setMinimumWidth(340)
-        return scroll
+        self.form_scroll = QScrollArea()
+        self.form_scroll.setWidgetResizable(True)
+        self.form_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.form_scroll.setWidget(panel)
+        # Not a tab stop of its own: tabbing through the fields already scrolls it.
+        self.form_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        side = QWidget()
+        side.setMinimumWidth(340)
+        side_layout = QVBoxLayout(side)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.addWidget(self.form_scroll, 1)
+        side_layout.addLayout(footer)
+        return side
 
     def _build_results(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(6, 12, 12, 12)
+        layout.setContentsMargins(6, 8, 12, 12)
+        layout.setSpacing(8)
+
+        self.source_label = QLabel()
+        self.source_label.setObjectName("muted")
+        self.source_label.setWordWrap(True)
+        self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.theme_button = QPushButton()
+        self.theme_button.setObjectName("quiet")
+        self.theme_button.setToolTip(GUI_TEXT["theme_tooltip"])
+        self.theme_button.clicked.connect(self.toggle_theme)
+        self._update_theme_button()
+        header = QHBoxLayout()
+        header.addWidget(self.source_label, 1)
+        header.addWidget(self.theme_button, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(header)
 
         self.empty_label = QLabel(GUI_TEXT["results_empty"])
         self.empty_label.setObjectName("muted")
@@ -469,18 +548,20 @@ class MainWindow(QMainWindow):
         self.unplaced_label = QLabel()
         self.unplaced_label.setWordWrap(True)
         self.unplaced_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        banner_layout.addWidget(self.unplaced_label)
+        # Hundreds of unplaced pieces must not push the plan and save buttons away.
+        self.unplaced_scroll = QScrollArea()
+        self.unplaced_scroll.setObjectName("bannerScroll")
+        self.unplaced_scroll.setWidgetResizable(True)
+        self.unplaced_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.unplaced_scroll.setWidget(self.unplaced_label)
+        banner_layout.setContentsMargins(10, 6, 10, 6)
+        banner_layout.addWidget(self.unplaced_scroll)
         layout.addWidget(self.unplaced_banner)
-
-        self.source_label = QLabel()
-        self.source_label.setObjectName("muted")
-        self.source_label.setWordWrap(True)
-        self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.source_label)
 
         self.summary_card = QFrame()
         self.summary_card.setObjectName("summaryCard")
         metrics = QGridLayout(self.summary_card)
+        metrics.setHorizontalSpacing(12)
         self.metric_values: dict[str, QLabel] = {}
         keys = [
             "total_stock",
@@ -498,6 +579,7 @@ class MainWindow(QMainWindow):
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             metrics.addWidget(label, 0, column)
             metrics.addWidget(value, 1, column)
+            metrics.setColumnStretch(column, 1)
             self.metric_values[key] = value
         layout.addWidget(self.summary_card)
 
@@ -505,23 +587,39 @@ class MainWindow(QMainWindow):
         self.size_table.setHorizontalHeaderLabels(list(th.GUI_SIZE_TABLE_HEADERS))
         self.size_table.verticalHeader().setVisible(False)
         self.size_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.size_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        size_header = self.size_table.horizontalHeader()
+        size_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        size_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.size_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        layout.addWidget(self.size_table)
+        polish_table(self.size_table, right_from=1)
 
         counts_header = QHBoxLayout()
         self.bar_counts_title = QLabel(th.BAR_COUNT_TITLE)
         self.bar_counts_title.setObjectName("metricLabel")
+        self.bar_counts_title.setWordWrap(True)
         self.copy_counts_button = QPushButton(GUI_TEXT["copy"])
         self.copy_counts_button.clicked.connect(self.copy_bar_counts)
         counts_header.addWidget(self.bar_counts_title, 1)
         counts_header.addWidget(self.copy_counts_button)
-        layout.addLayout(counts_header)
         self.bar_counts_list = QListWidget()
-        layout.addWidget(self.bar_counts_list)
+        self.bar_counts_list.setAccessibleName(th.BAR_COUNT_TITLE)
+        counts = QVBoxLayout()
+        counts.setSpacing(4)
+        counts.addLayout(counts_header)
+        counts.addWidget(self.bar_counts_list)
+        counts.addStretch()
+        # Side by side: the cutting plan below gets the height a second stacked list took.
+        tables = QHBoxLayout()
+        tables.setSpacing(8)
+        tables.addWidget(self.size_table, 3, Qt.AlignmentFlag.AlignTop)
+        tables.addLayout(counts, 2)
+        layout.addLayout(tables)
 
         self.preview_tabs = QTabWidget()
         self.preview_tabs.setDocumentMode(True)
+        self.preview_tabs.tabBar().setDrawBase(False)
+        self.preview_tabs.setAccessibleName(GUI_TEXT["preview_title"])
+        self.preview_tabs.setMinimumHeight(PREVIEW_MIN_HEIGHT)
         layout.addWidget(self.preview_tabs, 1)
 
         self.warnings_title = QLabel(GUI_TEXT["warnings_title"])
@@ -529,6 +627,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.warnings_title)
         self.warnings_list = QListWidget()
         self.warnings_list.setWordWrap(True)
+        self.warnings_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         layout.addWidget(self.warnings_list)
 
         save_row = QHBoxLayout()
@@ -547,9 +646,12 @@ class MainWindow(QMainWindow):
         self.paper_combo = QComboBox()
         self.paper_combo.addItems(list(PDF_PAPERS))
         self.paper_combo.setToolTip(GUI_TEXT["paper_tooltip"])
+        self.paper_combo.setAccessibleName(GUI_TEXT["paper_tooltip"])
         save_row.addWidget(self.save_button)
+        save_row.addSpacing(8)
         save_row.addWidget(self.pdf_button)
         save_row.addWidget(self.paper_combo)
+        save_row.addSpacing(8)
         save_row.addWidget(self.open_file_button)
         save_row.addWidget(self.open_folder_button)
         save_row.addWidget(self.saved_label, 1)
@@ -662,6 +764,9 @@ class MainWindow(QMainWindow):
         running = self.is_busy()
         self.compute_button.setEnabled(not running and self.form_is_valid())
         self.cancel_button.setVisible(self.is_running())
+        self.empty_label.setText(
+            GUI_TEXT["results_computing" if self.is_running() else "results_empty"]
+        )
         for widget in (
             self.input_edit,
             self.browse_button,
@@ -919,9 +1024,16 @@ class MainWindow(QMainWindow):
         table.setRowCount(len(sizes))
         for row, size in enumerate(sizes):
             for column, text in enumerate((size, GUI_TEXT["size_queued"], "", "")):
-                table.setItem(row, column, QTableWidgetItem(text))
+                item = QTableWidgetItem(text)
+                if column >= 2:
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                    )
+                table.setItem(row, column, item)
         fit_table_height(table, SIZE_STATUS_ROWS)
         table.setVisible(bool(sizes))
+        # With the advanced section open the table starts below the fold.
+        QTimer.singleShot(0, lambda: self.form_scroll.ensureWidgetVisible(table))
 
     def _status_item(self, row: int, column: int) -> QTableWidgetItem:
         item = self.size_status_table.item(row, column)
@@ -1099,6 +1211,9 @@ class MainWindow(QMainWindow):
             self.unplaced_label.setText(
                 GUI_TEXT["unplaced_banner"].format(count=count) + "\n" + "\n".join(items)
             )
+            lines = min(len(items) + 1, MAX_VISIBLE_UNPLACED_LINES)
+            line_height = self.unplaced_label.fontMetrics().lineSpacing()
+            self.unplaced_scroll.setFixedHeight(lines * line_height + 4)
 
         self.size_table.setRowCount(len(plan.sizes))
         for row, size_plan in enumerate(plan.sizes):
@@ -1106,7 +1221,7 @@ class MainWindow(QMainWindow):
             gap = size_plan.gap
             cells = [
                 size_plan.size,
-                str(summary.bar_count),
+                f"{summary.bar_count:,}",
                 format_metres(summary.stock_mm),
                 GUI_TEXT["percent"].format(value=summary.utilization * 100)
                 if summary.stock_mm
@@ -1126,6 +1241,7 @@ class MainWindow(QMainWindow):
                     item.setToolTip(th.STATUS_LABELS[size_plan.status])
                 self.size_table.setItem(row, column, item)
         fit_table_height(self.size_table, MAX_VISIBLE_SIZE_ROWS)
+        fit_table_width(self.size_table, MAX_VISIBLE_SIZE_ROWS)
 
         self.bar_counts_list.clear()
         self.bar_counts_list.addItems(
@@ -1136,12 +1252,16 @@ class MainWindow(QMainWindow):
             or [th.NONE_TEXT]
         )
         fit_list_height(self.bar_counts_list, MAX_VISIBLE_COUNT_ROWS)
+        beside = self.size_table.maximumHeight() - self.copy_counts_button.sizeHint().height() - 4
+        self.bar_counts_list.setFixedHeight(max(self.bar_counts_list.maximumHeight(), beside))
 
         self._show_previews(plan, outcome.previews)
 
         self.warnings_list.clear()
         messages = [th.format_issue(i) for i in (*outcome.source.warnings, *plan.issues)]
-        self.warnings_list.addItems(messages or [th.NONE_TEXT])
+        self.warnings_list.addItems(messages)
+        self.warnings_title.setText(GUI_TEXT["warnings_title" if messages else "warnings_none"])
+        self.warnings_list.setVisible(bool(messages))
         fit_list_height(self.warnings_list, MAX_VISIBLE_WARNING_ROWS)
 
     def copy_bar_counts(self) -> None:
@@ -1260,7 +1380,7 @@ class MainWindow(QMainWindow):
         self._end_save_status(GUI_TEXT["status_saved"])
         self._last_saved = written
         self._user.last_output_dir = str(written.parent)
-        self.saved_label.setText(GUI_TEXT["saved"].format(path=written))
+        self.saved_label.setText(GUI_TEXT["saved"].format(path=written.name))
         self.saved_label.setToolTip(str(written))
         self.toast.show_message(GUI_TEXT["saved"].format(path=written.name))
 

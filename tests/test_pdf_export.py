@@ -2,19 +2,22 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QFont, QImage, QPainter
 from pytestqt.qtbot import QtBot
 
 from rebar_optimizer.domain.errors import IssueCode, OutputWriteError
 from rebar_optimizer.domain.models import CuttingPlan, Piece
 from rebar_optimizer.domain.settings import OptimizerSettings
 from rebar_optimizer.services import planner
+from rebar_optimizer.ui import pdf_export
 from rebar_optimizer.ui.pdf_export import (
     DPI,
     ROW_MM,
@@ -150,3 +153,73 @@ def test_locked_pdf_reports_output_locked(
     with pytest.raises(OutputWriteError) as info:
         write_pdf(tmp_path / "s.pdf", plan, [prepare_preview(sp) for sp in plan.sizes], "", "A4")
     assert info.value.issues[0].code is IssueCode.OUTPUT_LOCKED
+
+
+@pytest.mark.parametrize("paper", ["A4", "A3"])
+def test_piece_table_never_clips_or_overlaps(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, paper: str
+) -> None:
+    entries = [("1", 1_050_500, 1_000_000)] * 20  # "1" is a No of DB12
+    monkeypatch.setattr(pdf_export, "piece_entries", lambda _rows: entries)
+    plan = make_plan()
+    sheet = CuttingSheet(plan, [prepare_preview(sp) for sp in plan.sizes], "x", paper)
+    drawn: list[tuple[QRectF, str, float]] = []
+    original = pdf_export._Renderer.text_at
+
+    def spy(self: Any, rect: QRectF, text: str, font: QFont, *args: Any) -> None:
+        original(self, rect, text, font, *args)
+        drawn.append((rect, text, self.p.fontMetrics().horizontalAdvance(text)))
+
+    monkeypatch.setattr(pdf_export._Renderer, "text_at", spy)
+    image = QImage(*sheet.page_size_px(), QImage.Format.Format_RGB32)
+    image.setDotsPerMeterX(round(DPI / 0.0254))
+    image.setDotsPerMeterY(round(DPI / 0.0254))
+    painter = QPainter(image)
+    sheet.draw(painter, 0)
+    painter.end()
+
+    cells = [d for d in drawn if d[1].startswith("× ") or d[1] == "1,050.500 ม."]
+    assert cells
+    assert all(width <= int(rect.width()) for rect, _, width in cells)
+    right_edge = 0.0
+    top = None
+    for rect, _, _ in sorted(cells, key=lambda c: (c[0].top(), c[0].left())):
+        if rect.top() != top:
+            top, right_edge = rect.top(), 0.0
+        assert rect.left() >= right_edge - 0.01
+        right_edge = rect.right()
+    assert right_edge <= image.width() - 10 * DPI / 25.4 + 0.01
+
+
+@pytest.mark.parametrize("count", [3, 1_000_000, 100_000_000])
+def test_bar_count_is_never_clipped(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    plan = make_plan()
+    previews = [prepare_preview(sp) for sp in plan.sizes]
+    previews = [replace(p, rows=tuple(replace(r, count=count) for r in p.rows)) for p in previews]
+    sheet = CuttingSheet(plan, previews, "x")
+    cells: list[tuple[QRectF, float]] = []
+    bars: list[QRectF] = []
+    original = pdf_export._Renderer.text_at
+
+    def spy(self: Any, rect: QRectF, text: str, font: QFont, *args: Any) -> None:
+        original(self, rect, text, font, *args)
+        if text == f"×{count:,}":
+            cells.append((rect, self.p.fontMetrics().horizontalAdvance(text)))
+
+    monkeypatch.setattr(pdf_export._Renderer, "text_at", spy)
+    monkeypatch.setattr(
+        pdf_export, "paint_bar", lambda _p, _row, rect, *_a, **_k: bars.append(rect)
+    )
+    image = QImage(*sheet.page_size_px(), QImage.Format.Format_RGB32)
+    image.setDotsPerMeterX(round(DPI / 0.0254))
+    image.setDotsPerMeterY(round(DPI / 0.0254))
+    painter = QPainter(image)
+    sheet.draw(painter, 0)
+    painter.end()
+
+    assert cells and len(cells) == len(bars)
+    for (rect, width), bar in zip(cells, bars, strict=True):
+        assert width <= int(rect.width())
+        assert rect.right() < bar.left()

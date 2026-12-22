@@ -63,8 +63,8 @@ DARK = Theme(
     border="#44484f",
     indicator="#9aa0a8",
     accent="#4c8dff",
-    accent_text="#ffffff",
-    danger="#ef6b6b",
+    accent_text="#0b1220",
+    danger="#f58a8a",
     danger_surface="#3a2224",
     warning_surface="#3a2e1a",
     warning_text="#ffcc80",
@@ -101,17 +101,24 @@ QWidget {{ color: {t.text}; }}
 QMainWindow, QDialog {{ background: {t.window}; }}
 QGroupBox {{
     background: {t.surface}; border: 1px solid {t.border}; border-radius: 8px;
-    margin-top: 20px; padding: 12px 10px 8px 10px; font-weight: 600;
+    margin-top: 26px; padding: 4px; font-weight: 600;
 }}
+QGroupBox#untitled {{ margin-top: 0; }}
 QGroupBox::title {{
-    subcontrol-origin: margin; left: 10px; top: 2px; padding: 2px 4px; color: {t.text_muted};
+    subcontrol-origin: margin; left: 0; top: 0; padding: 2px 0; color: {t.text};
 }}
 QLineEdit, QPlainTextEdit, QTableWidget, QListWidget {{
     background: {t.surface}; border: 1px solid {t.border};
     border-radius: 6px; padding: 4px 6px;
     selection-background-color: {t.accent}; selection-color: {t.accent_text};
 }}
+/* Fields need a 3:1 outline (WCAG 1.4.11); the plain border token is decorative. */
+QLineEdit {{ border-color: {t.indicator}; placeholder-text-color: {t.text_muted}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QTableWidget:focus, QListWidget:focus {{
+    border-color: {t.accent};
+}}
 QLineEdit[invalid="true"] {{ border: 1px solid {t.danger}; background: {t.danger_surface}; }}
+QLineEdit[invalid="true"]:focus {{ border: 2px solid {t.danger}; padding: 3px 5px; }}
 QLabel#fieldError {{ color: {t.danger}; }}
 /* Fusion outlines indicators with a darker shade of the window colour, which
    vanishes on a dark window: draw them explicitly in both themes. */
@@ -133,32 +140,70 @@ QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled {{ color: {t.text
 QRadioButton::indicator:disabled, QCheckBox::indicator:disabled {{
     border-color: {t.border}; background: {t.surface_alt};
 }}
+/* A locked form must still show what was chosen. */
+QRadioButton::indicator:checked:disabled {{
+    background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+        stop:0 {t.indicator}, stop:0.45 {t.indicator},
+        stop:0.55 {t.surface_alt}, stop:1 {t.surface_alt});
+}}
+QCheckBox::indicator:checked:disabled {{ background: {t.indicator}; }}
+QRadioButton::indicator:focus, QCheckBox::indicator:focus {{
+    width: 12px; height: 12px; border: 2px solid {t.accent};
+}}
 QLabel#muted {{ color: {t.text_muted}; }}
 QPushButton {{
     background: {t.surface_alt}; border: 1px solid {t.border};
     border-radius: 6px; padding: 6px 14px;
 }}
 QPushButton:hover {{ border-color: {t.accent}; }}
+QPushButton:focus {{ border: 2px solid {t.accent}; padding: 5px 13px; }}
 QPushButton:disabled {{ color: {t.text_muted}; }}
+QPushButton#quiet {{ background: transparent; border-color: transparent; color: {t.text_muted}; }}
+QPushButton#quiet:hover, QPushButton#quiet:focus {{ border-color: {t.accent}; }}
 QPushButton#primary {{
-    background: {t.accent}; color: {t.accent_text}; border: none; font-weight: 600;
+    background: {t.accent}; color: {t.accent_text}; font-weight: 600;
+    border: 1px solid {t.accent};
 }}
-QPushButton#primary:disabled {{ background: {t.border}; color: {t.text_muted}; }}
-QPushButton#danger {{ color: {t.danger}; }}
+QPushButton#primary:hover {{ border-color: {t.text}; }}
+QPushButton#primary:focus {{ border: 2px solid {t.text}; }}
+QPushButton#primary:disabled {{
+    background: {t.border}; border-color: {t.border}; color: {t.text_muted};
+}}
+QPushButton#danger {{ color: {t.danger}; border-color: {t.danger}; }}
+QPushButton#danger:disabled {{ color: {t.text_muted}; border-color: {t.border}; }}
+QToolButton#sectionHeader {{
+    background: transparent; border: 1px solid transparent; border-radius: 6px;
+    padding: 5px 4px; font-weight: 600;
+}}
+QToolButton#sectionHeader:hover {{ background: {t.surface_alt}; }}
+QToolButton#sectionHeader:focus {{ border-color: {t.accent}; }}
 QProgressBar {{
-    background: {t.surface_alt}; border: none; border-radius: 4px; height: 8px; text-align: center;
+    background: {t.surface_alt}; border: none; border-radius: 4px; max-height: 8px;
 }}
 QProgressBar::chunk {{ background: {t.accent}; border-radius: 4px; }}
 QFrame#warningBanner {{
     background: {t.warning_surface}; border: 1px solid {t.warning_text}; border-radius: 8px;
 }}
+QScrollArea#bannerScroll, QScrollArea#bannerScroll QWidget#qt_scrollarea_viewport,
+QScrollArea#bannerScroll QLabel {{
+    background: transparent;
+}}
+/* Keyboard users scroll these areas, so their focus must show. */
+QScrollArea#bannerScroll, QTabWidget QScrollArea {{ border: 1px solid transparent; }}
+QScrollArea#bannerScroll:focus, QTabWidget QScrollArea:focus {{ border-color: {t.accent}; }}
 QFrame#warningBanner QLabel {{ color: {t.warning_text}; }}
 QFrame#summaryCard {{ background: {t.surface}; border: 1px solid {t.border}; border-radius: 8px; }}
 QLabel#metricValue {{ font-size: 15pt; font-weight: 600; }}
 QWidget#toast {{ background: {t.text}; border-radius: 8px; }}
 QWidget#toast QLabel {{ color: {t.window}; }}
-QTabBar::tab {{ padding: 6px 14px; }}
-QTabBar::tab:selected {{ color: {t.accent}; font-weight: 600; }}
+QTabWidget::pane {{ border: none; }}
+QTabBar::tab {{
+    padding: 6px 14px; color: {t.text_muted}; background: transparent;
+    border: none; border-bottom: 2px solid transparent;
+}}
+QTabBar::tab:hover {{ color: {t.text}; }}
+QTabBar::tab:selected {{ color: {t.text}; font-weight: 600; border-bottom-color: {t.accent}; }}
+QTabBar::tab:selected:focus {{ background: {t.surface_alt}; }}
 QLabel#metricLabel {{ color: {t.text_muted}; }}
 QHeaderView::section {{
     background: {t.surface_alt}; border: none;

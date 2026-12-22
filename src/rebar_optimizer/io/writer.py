@@ -45,8 +45,9 @@ from rebar_optimizer.services.summary import (
     summarize_size,
 )
 
-METRE_FORMAT = "0.000"
-KG_FORMAT = "0.0"
+METRE_FORMAT = "#,##0.000"
+KG_FORMAT = "#,##0.0"
+COUNT_FORMAT = "#,##0"
 PERCENT_FORMAT = "0.0%"
 MAX_COLUMN_WIDTH = 60
 HEADER_EXTRA_WIDTH = 3
@@ -147,7 +148,15 @@ def _plan_sheet(workbook: openpyxl.Workbook, plan: CuttingPlan) -> None:
         workbook,
         "plan",
         rows,
-        {3: METRE_FORMAT, 7: METRE_FORMAT, 8: METRE_FORMAT, 9: METRE_FORMAT, 11: METRE_FORMAT},
+        {
+            2: COUNT_FORMAT,
+            3: METRE_FORMAT,
+            6: COUNT_FORMAT,
+            7: METRE_FORMAT,
+            8: METRE_FORMAT,
+            9: METRE_FORMAT,
+            11: METRE_FORMAT,
+        },
     )
 
 
@@ -170,7 +179,9 @@ def _details_sheet(workbook: openpyxl.Workbook, plan: CuttingPlan) -> None:
                         count * group.count,
                     )
                 )
-    _table_sheet(workbook, "details", rows, {2: METRE_FORMAT, 5: METRE_FORMAT})
+    formats = {2: METRE_FORMAT, 5: METRE_FORMAT}
+    formats.update({i: COUNT_FORMAT for i in (6, 7, 8)})
+    _table_sheet(workbook, "details", rows, formats)
 
 
 def _summary_sheet(
@@ -231,6 +242,7 @@ def _summary_sheet(
     formats.update(
         {10: PERCENT_FORMAT, 16: PERCENT_FORMAT, 11: KG_FORMAT, 12: KG_FORMAT, 13: KG_FORMAT}
     )
+    formats[2] = COUNT_FORMAT
     sheet = _table_sheet(workbook, "summary", rows, formats)
     if rows:
         _bold_row(sheet, len(rows) + 1)
@@ -284,7 +296,10 @@ def _purchase_sheet(
         rows.append((th.TOTAL_TEXT, None, grand_bars, _m(grand_mm), _sum_known(grand_kg)))
         subtotal_rows.append(len(rows) + 1)
     sheet = _table_sheet(
-        workbook, "purchase", rows, {1: METRE_FORMAT, 3: METRE_FORMAT, 4: KG_FORMAT}
+        workbook,
+        "purchase",
+        rows,
+        {1: METRE_FORMAT, 2: COUNT_FORMAT, 3: METRE_FORMAT, 4: KG_FORMAT},
     )
     for row in subtotal_rows:
         _bold_row(sheet, row)
@@ -335,9 +350,9 @@ def _inventory_sheet(
                 _sum_known(used_kg),
             )
         )
-    sheet = _table_sheet(
-        workbook, "inventory", rows, {1: METRE_FORMAT, 5: METRE_FORMAT, 6: KG_FORMAT}
-    )
+    formats = {1: METRE_FORMAT, 5: METRE_FORMAT, 6: KG_FORMAT}
+    formats.update({i: COUNT_FORMAT for i in (2, 3, 4)})
+    sheet = _table_sheet(workbook, "inventory", rows, formats)
     if rows:
         _bold_row(sheet, len(rows) + 1)
 
@@ -348,7 +363,8 @@ def _remnants_sheet(workbook: openpyxl.Workbook, plan: CuttingPlan) -> None:
         for sp in plan.sizes
         for r in sp.remnants
     ]
-    _table_sheet(workbook, "remnants", rows, {1: METRE_FORMAT, 3: METRE_FORMAT})
+    formats = {1: METRE_FORMAT, 2: COUNT_FORMAT, 3: METRE_FORMAT}
+    _table_sheet(workbook, "remnants", rows, formats)
 
 
 def _unplaced_sheet(workbook: openpyxl.Workbook, plan: CuttingPlan) -> None:
@@ -364,7 +380,7 @@ def _unplaced_sheet(workbook: openpyxl.Workbook, plan: CuttingPlan) -> None:
         )
         for u in plan.unplaced
     ]
-    _table_sheet(workbook, "unplaced", rows, {2: METRE_FORMAT})
+    _table_sheet(workbook, "unplaced", rows, {2: METRE_FORMAT, 3: COUNT_FORMAT})
 
 
 def _check_sheet(workbook: openpyxl.Workbook, plan: CuttingPlan, pieces: Sequence[Piece]) -> None:
@@ -390,7 +406,7 @@ def _check_sheet(workbook: openpyxl.Workbook, plan: CuttingPlan, pieces: Sequenc
                 th.CHECK_OK if ok else th.CHECK_FAIL,
             )
         )
-    _table_sheet(workbook, "check", rows, {})
+    _table_sheet(workbook, "check", rows, {i: COUNT_FORMAT for i in (2, 3, 4)})
 
 
 def _status_sheet(
@@ -543,15 +559,19 @@ def _fit_columns(sheet: Worksheet, data_scale: float = 1.0) -> None:
     """Widths from the longest value, header included. Thai has no spaces between
     words, so Excel cannot wrap a Thai header: the column must fit all of it."""
     widths: dict[int, float] = {}
-    measured: dict[object, float] = {}  # many cells repeat the same value
+    measured: dict[tuple[type, object], float] = {}  # many cells repeat the same value
     for row_index, values in enumerate(sheet.iter_rows(values_only=True), start=1):
         for column, value in enumerate(values, start=1):
             if value is None:
                 continue
-            width = measured.get(value)
+            key = (type(value), value)
+            width = measured.get(key)
             if width is None:
-                text = f"{value:.3f}" if isinstance(value, float) else str(value)
-                width = measured[value] = _display_width(text)
+                if isinstance(value, float):
+                    text = f"{value:,.3f}"
+                else:
+                    text = f"{value:,}" if isinstance(value, int) else str(value)
+                width = measured[key] = _display_width(text)
             if row_index == 1:
                 width = width * 1.15 + HEADER_EXTRA_WIDTH  # bold text plus filter button
             else:
@@ -593,9 +613,9 @@ def _sum_known(values: Iterable[float | None]) -> float | None:
 def _stock_breakdown(
     bars_by_stock: dict[int, int], inventory_by_stock: dict[int, int]
 ) -> str | None:
-    parts = [f"{th.format_metres(s)} × {n}" for s, n in bars_by_stock.items()]
+    parts = [f"{th.format_metres(s)} × {n:,}" for s, n in bars_by_stock.items()]
     parts += [
-        f"{th.format_metres(s)} × {n}{th.INVENTORY_TAG}" for s, n in inventory_by_stock.items()
+        f"{th.format_metres(s)} × {n:,}{th.INVENTORY_TAG}" for s, n in inventory_by_stock.items()
     ]
     return ", ".join(parts) or None
 
